@@ -1,0 +1,165 @@
+name: CI
+
+on:
+  push:
+    branches: [staging, main]
+    tags: ['v*']
+  pull_request:
+    branches: [staging, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# --- GitHub repository VARIABLES (Settings → Secrets and variables → Actions → Variables) ---
+# Use values for THIS service only (do not reuse task-backend ECR/service names).
+# ECS_DEPLOY          = true   (required to run release deploy)
+# AWS_REGION          = us-east-1
+# AWS_ACCOUNT_ID      = 123456789012
+# ECS_CLUSTER         = your-cluster-name
+# ECS_SERVICE         = your-ai-service-name
+# ECS_TASK_DEFINITION_FAMILY = your-ai-task-family
+# ECR_REPOSITORY      = task-ai-backend
+# ECS_CONTAINER_NAME  = Main   (optional; must match the container name in the task definition)
+# ECS_WAIT_STABLE     = true   (optional; blocks until aws ecs wait services-stable)
+#
+# --- SECRETS ---
+# AWS_ACCESS_KEY_ID
+# AWS_SECRET_ACCESS_KEY
+# (Later: OIDC IAM role instead of long-lived keys.)
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Verify app imports
+        run: python -c "import main; assert main.app.title"
+
+  release:
+    needs: build
+    if: |
+      vars.ECS_DEPLOY == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))))
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+      ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+      ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+      ECS_TASK_DEFINITION_FAMILY: ${{ vars.ECS_TASK_DEFINITION_FAMILY }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY || 'task-ai-backend' }}
+      ECS_CONTAINER_NAME: ${{ vars.ECS_CONTAINER_NAME || 'Main' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check required variables
+        run: |
+          test -n "${AWS_ACCOUNT_ID}" || { echo "Set repo variable AWS_ACCOUNT_ID"; exit 1; }
+          test -n "${ECS_CLUSTER}" || { echo "Set repo variable ECS_CLUSTER"; exit 1; }
+          test -n "${ECS_SERVICE}" || { echo "Set repo variable ECS_SERVICE"; exit 1; }
+          test -n "${ECS_TASK_DEFINITION_FAMILY}" || { echo "Set repo variable ECS_TASK_DEFINITION_FAMILY"; exit 1; }
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set image URI
+        id: image
+        run: |
+          REG="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          echo "uri=${REG}/${ECR_REPOSITORY}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "registry=${REG}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push to ECR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.image.outputs.uri }}
+            ${{ steps.image.outputs.registry }}/${{ env.ECR_REPOSITORY }}:staging
+
+      - name: Register task definition with new image and deploy
+        env:
+          IMAGE_URI: ${{ steps.image.outputs.uri }}
+        run: |
+          set -euo pipefail
+          aws ecs describe-task-definition \
+            --task-definition "${ECS_TASK_DEFINITION_FAMILY}" \
+            --region "${AWS_REGION}" \
+            --query taskDefinition \
+            --output json \
+          | jq \
+              --arg IMAGE "${IMAGE_URI}" \
+              --arg CNAME "${ECS_CONTAINER_NAME}" '
+              del(
+                .taskDefinitionArn,
+                .revision,
+                .status,
+                .requiresAttributes,
+                .compatibilities,
+                .registeredAt,
+                .registeredBy,
+                .deregisteredAt,
+                .enableFaultInjection
+              )
+              | .containerDefinitions |= map(
+                  if .name == $CNAME then .image = $IMAGE else . end
+                )
+            ' > /tmp/task-def.json
+
+          NEW_ARN=$(aws ecs register-task-definition \
+            --region "${AWS_REGION}" \
+            --cli-input-json file:///tmp/task-def.json \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+
+          echo "Registered ${NEW_ARN}"
+
+          aws ecs update-service \
+            --cluster "${ECS_CLUSTER}" \
+            --service "${ECS_SERVICE}" \
+            --region "${AWS_REGION}" \
+            --task-definition "${NEW_ARN}" \
+            --force-new-deployment
+
+          echo "ECS rollout started."
+          echo "Set ECS_WAIT_STABLE=true to block until stable (up to 25 min)."
+
+      - name: Wait for ECS service stable (optional)
+        if: vars.ECS_WAIT_STABLE == 'true'
+        timeout-minutes: 25
+        env:
+          AWS_REGION: ${{ env.AWS_REGION }}
+          ECS_CLUSTER: ${{ env.ECS_CLUSTER }}
+          ECS_SERVICE: ${{ env.ECS_SERVICE }}
+        run: |
+          echo "ECS_WAIT_STABLE=true: waiting for service stable..."
+          aws ecs wait services-stable \
+            --cluster "${ECS_CLUSTER}" \
+            --services "${ECS_SERVICE}" \
+            --region "${AWS_REGION}"
+          echo "Service is stable."
