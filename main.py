@@ -7,6 +7,7 @@ Env:
   AI_SERVICE_SECRET — optional; if set, Nest must send header X-AI-Service-Secret
   LOG_LEVEL        — optional, default INFO (DEBUG for more verbose HTTP /health)
   SELENIUM_HEADLESS — set 1/true to hide Chrome (default: **visible** window)
+  SELENIUM_NO_SANDBOX — 1/true forces Chrome --no-sandbox (try on macOS if capture fails; default on Linux for Docker/ECS)
   CAPTURE_LOCAL_DIR — subfolder under this repo for saved PNGs (default captures)
   SELENIUM_SCROLL_BOTTOM_PAUSE_MS — pause at page bottom between scroll passes (default 800)
   SELENIUM_POST_NAV_DELAY_MS, SELENIUM_PAGE_LOAD_TIMEOUT_SEC — tuning (see selenium_capture.py)

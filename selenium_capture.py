@@ -8,6 +8,7 @@ Env:
   CAPTURE_LOCAL_DIR — folder under this repo for saved PNGs (default: captures)
   SELENIUM_SCROLL_BOTTOM_PAUSE_MS — ms to wait at page bottom after each pass (default 800) so lazy data loads
   SELENIUM_SCROLL_MAX_PASSES — max full-page scroll rounds before screenshot (default 3)
+  SELENIUM_NO_SANDBOX — 1/true to pass --no-sandbox (default: on for Linux only; often required in Docker/ECS)
 
 S3 (optional — if AWS_S3_BUCKET is set, PNG is uploaded and public_url is returned to Nest):
   AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_S3_BUCKET
@@ -25,6 +26,7 @@ import base64
 import ipaddress
 import logging
 import os
+import sys
 import time
 import uuid
 from urllib.parse import urlparse
@@ -39,6 +41,16 @@ def _repo_root() -> str:
 def _selenium_headless() -> bool:
     v = os.getenv("SELENIUM_HEADLESS", "").strip().lower()
     return v in ("1", "true", "yes", "on")
+
+
+def _chrome_disable_sandbox() -> bool:
+    """Docker/ECS/Linux often need this or Chrome exits before a session is created."""
+    v = os.getenv("SELENIUM_NO_SANDBOX", "").strip().lower()
+    if v in ("0", "false", "no", "off"):
+        return False
+    if v in ("1", "true", "yes", "on"):
+        return True
+    return sys.platform.startswith("linux")
 
 
 def _post_nav_delay_ms() -> int:
@@ -615,6 +627,9 @@ def capture_url_to_png(url: str) -> tuple[bytes, str | None, str | None, dict]:
     opts.add_argument("--no-default-browser-check")
     opts.add_argument("--disable-dev-shm-usage")
     opts.add_argument("--disable-extensions")
+    if _chrome_disable_sandbox():
+        opts.add_argument("--no-sandbox")
+        opts.add_argument("--disable-setuid-sandbox")
 
     chromedriver_path = os.getenv("CHROMEDRIVER_PATH", "").strip()
     if chromedriver_path:
