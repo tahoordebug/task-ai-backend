@@ -598,6 +598,12 @@ def capture_url_to_png(url: str) -> tuple[bytes, str | None, str | None, dict]:
             "[Selenium] **Visible browser** — a Chrome window will open on this machine so you can watch the page load."
         )
     opts = Options()
+    chrome_bin = os.getenv("CHROME_BIN", "").strip()
+    if chrome_bin:
+        opts.binary_location = chrome_bin
+        # Required for Chromium inside Docker / many Linux servers.
+        opts.add_argument("--no-sandbox")
+        opts.add_argument("--disable-setuid-sandbox")
     if headless:
         opts.add_argument("--headless=new")
     else:
@@ -609,10 +615,14 @@ def capture_url_to_png(url: str) -> tuple[bytes, str | None, str | None, dict]:
     opts.add_argument("--no-default-browser-check")
     opts.add_argument("--disable-dev-shm-usage")
     opts.add_argument("--disable-extensions")
-    opts.add_argument("--headless=new")
 
-    log.info("[Selenium] Step 2/6: Starting ChromeDriver (webdriver-manager)…")
-    service = Service(ChromeDriverManager().install())
+    chromedriver_path = os.getenv("CHROMEDRIVER_PATH", "").strip()
+    if chromedriver_path:
+        log.info("[Selenium] Step 2/6: Starting ChromeDriver (system: %s).", chromedriver_path)
+        service = Service(chromedriver_path)
+    else:
+        log.info("[Selenium] Step 2/6: Starting ChromeDriver (webdriver-manager)…")
+        service = Service(ChromeDriverManager().install())
     driver = webdriver.Chrome(service=service, options=opts)
     try:
         if not headless:

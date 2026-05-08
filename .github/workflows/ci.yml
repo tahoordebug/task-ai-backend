@@ -149,17 +149,31 @@ jobs:
           echo "ECS rollout started."
           echo "Set ECS_WAIT_STABLE=true to block until stable (up to 25 min)."
 
+      # aws ecs wait services-stable often hits default max attempts (~10m) during ALB draining; poll longer instead.
       - name: Wait for ECS service stable (optional)
         if: vars.ECS_WAIT_STABLE == 'true'
-        timeout-minutes: 25
+        timeout-minutes: 30
         env:
           AWS_REGION: ${{ env.AWS_REGION }}
           ECS_CLUSTER: ${{ env.ECS_CLUSTER }}
           ECS_SERVICE: ${{ env.ECS_SERVICE }}
         run: |
-          echo "ECS_WAIT_STABLE=true: waiting for service stable..."
-          aws ecs wait services-stable \
-            --cluster "${ECS_CLUSTER}" \
-            --services "${ECS_SERVICE}" \
-            --region "${AWS_REGION}"
-          echo "Service is stable."
+          set -euo pipefail
+          echo "ECS_WAIT_STABLE=true: polling until stable (up to ~28 min)..."
+          deadline=$((SECONDS + 1680))
+          while [ "${SECONDS}" -lt "${deadline}" ]; do
+            running=$(aws ecs describe-services --cluster "${ECS_CLUSTER}" --services "${ECS_SERVICE}" --region "${AWS_REGION}" --query 'services[0].runningCount' --output text)
+            desired=$(aws ecs describe-services --cluster "${ECS_CLUSTER}" --services "${ECS_SERVICE}" --region "${AWS_REGION}" --query 'services[0].desiredCount' --output text)
+            pending=$(aws ecs describe-services --cluster "${ECS_CLUSTER}" --services "${ECS_SERVICE}" --region "${AWS_REGION}" --query 'services[0].pendingCount' --output text)
+            dep_count=$(aws ecs describe-services --cluster "${ECS_CLUSTER}" --services "${ECS_SERVICE}" --region "${AWS_REGION}" --query 'length(services[0].deployments)' --output text)
+            rollout=$(aws ecs describe-services --cluster "${ECS_CLUSTER}" --services "${ECS_SERVICE}" --region "${AWS_REGION}" --query 'services[0].deployments[0].rolloutState' --output text)
+            echo "running=${running} desired=${desired} pending=${pending} deployments=${dep_count} primary_rollout=${rollout}"
+            if [ "${running}" = "${desired}" ] && [ "${pending}" = "0" ] && [ "${dep_count}" = "1" ] && [ "${rollout}" = "COMPLETED" ]; then
+              echo "Service is stable."
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "Timeout: service did not stabilize in time."
+          aws ecs describe-services --cluster "${ECS_CLUSTER}" --services "${ECS_SERVICE}" --region "${AWS_REGION}" --query 'services[0].events[0:8]' --output table
+          exit 1
