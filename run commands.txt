@@ -2,4 +2,20 @@ cd /Users/macbookpro/Documents/GitHub/task-ai-backend
 python3 -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+# If you see "No module named 'selenium'", run: pip install -r requirements.txt again.
+# Google Chrome must be installed (Selenium + webdriver-manager use Chrome).
+# By default the browser window is VISIBLE. To hide: SELENIUM_HEADLESS=1
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
+
+# Optional — Selenium tuning:
+# SELENIUM_HEADLESS=1
+# SELENIUM_POST_NAV_DELAY_MS=200
+# SELENIUM_PAGE_LOAD_TIMEOUT_SEC=35
+# SELENIUM_SCROLL_BOTTOM_PAUSE_MS=1200   # longer wait at bottom = more time for lazy content
+
+# Optional — upload screenshot from Python to S3 (same vars as Nest):
+# AWS_REGION=us-east-1
+# AWS_ACCESS_KEY_ID=
+# AWS_SECRET_ACCESS_KEY=
+# AWS_S3_BUCKET=
+# Default: after upload, API returns a presigned URL (works with private S3 objects). For plain https://bucket/key use S3_USE_CANONICAL_OBJECT_URL=1 and a public bucket policy.
