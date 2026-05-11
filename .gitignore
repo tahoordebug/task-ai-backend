@@ -1,4 +1,23 @@
+# Secrets / local config
 .env
+.env.*
+!.env.example
+
+# Python
 .venv/
+venv/
 __pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime artifacts
 captures/
+*.log
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
